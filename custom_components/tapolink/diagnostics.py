@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Provenance: original (docs/plans/tapolink-s310d/plan.md)
-"""Diagnostics for tapolink: auth material, identities and addresses redacted."""
+"""Diagnostics for tapolink: `auth_material`, identities and addresses redacted."""
 
 from __future__ import annotations
 

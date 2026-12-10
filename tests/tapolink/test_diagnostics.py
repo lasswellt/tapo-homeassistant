@@ -11,7 +11,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.loader import async_get_integration
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from tapolink_proto.profile import AuthMaterial
-from test_init import DOMAIN, MAC, MAC2, _entry, _subentry
+
+from .test_init import DOMAIN, MAC, MAC2, _entry, _subentry
 
 REDACTED = "**REDACTED**"
 
