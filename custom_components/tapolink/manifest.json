@@ -1,0 +1,22 @@
+{
+  "domain": "tapolink",
+  "name": "Tapo and Kasa SMART devices (tapolink)",
+  "codeowners": [
+    "@lasswellt"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "network"
+  ],
+  "documentation": "https://github.com/lasswellt/tapo-homeassistant",
+  "integration_type": "hub",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/lasswellt/tapo-homeassistant/issues",
+  "loggers": [
+    "tapolink_proto"
+  ],
+  "requirements": [
+    "tapolink-proto==0.2.0"
+  ],
+  "version": "0.1.0"
+}
