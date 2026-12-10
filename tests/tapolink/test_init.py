@@ -5,20 +5,14 @@
 from __future__ import annotations
 
 import tomllib
-from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
-import pytest
-from homeassistant.config_entries import ConfigEntryState, ConfigFlow, ConfigSubentry
+from homeassistant.config_entries import ConfigEntryState, ConfigSubentry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.loader import async_get_integration
-from pytest_homeassistant_custom_component.common import (
-    MockConfigEntry,
-    mock_config_flow,
-    mock_platform,
-)
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 from tapolink_proto.profile import AuthMaterial, ConnectionProfile
 
 DOMAIN = "tapolink"
@@ -36,21 +30,6 @@ PROFILE = ConnectionProfile(
     batch_size=1,
     source="tdp",
 )
-
-
-class _StubFlow(ConfigFlow):
-    """Handler registration only; the real flow belongs to the next task."""
-
-    VERSION = 1
-
-
-@pytest.fixture(autouse=True)
-async def _config_flow_platform(hass: HomeAssistant) -> AsyncIterator[None]:
-    """The config flow module belongs to the next task; give HA an empty one."""
-    await async_get_integration(hass, DOMAIN)  # keep the real manifest cached
-    mock_platform(hass, f"{DOMAIN}.config_flow")
-    with mock_config_flow(DOMAIN, _StubFlow):
-        yield
 
 
 def _sub_data(model: str = "S310D", host: str = "10.0.0.5") -> dict[str, Any]:

@@ -1,0 +1,53 @@
+{
+  "config": {
+    "flow_title": "Tapo and Kasa devices",
+    "step": {
+      "user": {
+        "title": "Find your devices",
+        "description": "Enter the email and password of your TP-Link or Tapo account and the networks your devices are on. Home Assistant looks for your devices directly on those networks and does not contact the TP-Link cloud. The password is checked against one of your devices and is not saved.",
+        "data": {
+          "username": "Email",
+          "password": "Password",
+          "subnets": "Subnets"
+        },
+        "data_description": {
+          "username": "The email address of your TP-Link or Tapo account. Only devices owned by this account are used.",
+          "password": "The password of your TP-Link or Tapo account. It is only sent to your own devices and is not saved.",
+          "subnets": "The networks to search, separated by commas, for example 192.168.1.0/24. Up to 4096 addresses in total."
+        }
+      },
+      "pick_devices": {
+        "title": "Choose devices",
+        "description": "These devices belong to your account. Devices that are ticked will be added.",
+        "data": {
+          "devices": "Devices"
+        },
+        "data_description": {
+          "devices": "The devices to add. Devices that are not ticked are left out."
+        }
+      }
+    },
+    "progress": {
+      "sweep": "Looking for your devices on the network and checking your password."
+    },
+    "error": {
+      "invalid_subnets": "Enter one or more private networks such as 192.168.1.0/24, separated by commas, with at most 4096 addresses in total.",
+      "no_devices_found": "No devices owned by this account answered on these networks. Check the email and the networks, then try again.",
+      "invalid_auth": "Two of your devices rejected this password. Check the password and try again.",
+      "cannot_connect": "Your devices were found but none could be reached to check the password. Try again.",
+      "sweep_failed": "The search of the network failed. Check the networks and try again."
+    },
+    "abort": {
+      "already_configured": "This account is already set up.",
+      "no_supported_devices": "Your devices were found, but none of them can be used yet. They use a newer or older sign-in method that this integration does not support."
+    }
+  },
+  "exceptions": {
+    "invalid_auth_material": {
+      "message": "The saved sign-in data is damaged. Remove the account and add it again."
+    },
+    "invalid_device_data": {
+      "message": "The saved data of a device is damaged. Remove that device and add it again."
+    }
+  }
+}
