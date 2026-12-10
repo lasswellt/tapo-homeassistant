@@ -1,0 +1,147 @@
+rules:
+  # Bronze
+  action-setup:
+    status: exempt
+    comment: No custom actions or services are registered.
+  appropriate-polling:
+    status: todo
+    comment: No polling yet; devices are not polled until stage 2.
+  brands:
+    status: todo
+    comment: No brand assets yet.
+  common-modules: done
+  config-flow: done
+  config-flow-test-coverage:
+    status: todo
+    comment: Flow tests exist; 100% coverage is not measured yet.
+  dependency-transparency:
+    status: done
+    comment: tapolink-proto is Apache-2.0, developed in this repository and published to PyPI.
+  docs-actions:
+    status: exempt
+    comment: No custom actions or services are registered.
+  docs-high-level-description:
+    status: todo
+    comment: Documentation page not written yet.
+  docs-installation-instructions:
+    status: todo
+    comment: Documentation page not written yet.
+  docs-removal-instructions:
+    status: todo
+    comment: Documentation page not written yet.
+  entity-event-setup:
+    status: exempt
+    comment: No entities exist yet; revisit when platforms are added.
+  entity-unique-id:
+    status: todo
+    comment: Entities and entity translations are stage 2.
+  has-entity-name:
+    status: todo
+    comment: Entities and entity translations are stage 2.
+  runtime-data: done
+  test-before-configure:
+    status: done
+    comment: The flow sweeps the subnets and checks the KLAP password against a device before creating the entry.
+  test-before-setup:
+    status: todo
+    comment: Setup validates stored data only; no device connection yet.
+  unique-config-entry: done
+  docs-conditions:
+    status: exempt
+    comment: No conditions are provided.
+  docs-triggers:
+    status: exempt
+    comment: No triggers are provided.
+  # Silver
+  action-exceptions:
+    status: exempt
+    comment: No custom actions or services are registered.
+  config-entry-unloading: done
+  docs-configuration-parameters:
+    status: exempt
+    comment: There is no options flow.
+  docs-installation-parameters:
+    status: todo
+    comment: Documentation page not written yet.
+  entity-unavailable:
+    status: todo
+    comment: Entities and entity translations are stage 2.
+  integration-owner: done
+  log-when-unavailable:
+    status: todo
+    comment: No device connection yet.
+  parallel-updates:
+    status: todo
+    comment: No entity platforms yet.
+  reauthentication-flow:
+    status: todo
+    comment: Stage 2.
+  test-coverage:
+    status: todo
+    comment: Coverage is not measured against the 95% target yet.
+  # Gold
+  devices:
+    status: done
+    comment: One device per device subentry is registered.
+  diagnostics: done
+  discovery:
+    status: todo
+    comment: DHCP discovery is stage 2.
+  discovery-update-info:
+    status: todo
+    comment: DHCP discovery is stage 2.
+  docs-data-update:
+    status: todo
+    comment: Documentation page not written yet.
+  docs-examples:
+    status: todo
+    comment: Documentation page not written yet.
+  docs-known-limitations:
+    status: todo
+    comment: Documentation page not written yet.
+  docs-supported-devices:
+    status: todo
+    comment: Documentation page not written yet.
+  docs-supported-functions:
+    status: todo
+    comment: Documentation page not written yet.
+  docs-troubleshooting:
+    status: todo
+    comment: Documentation page not written yet.
+  docs-use-cases:
+    status: todo
+    comment: Documentation page not written yet.
+  dynamic-devices:
+    status: todo
+    comment: Devices are added only by the user; automatic add comes in stage 2.
+  entity-category:
+    status: todo
+    comment: Entities and entity translations are stage 2.
+  entity-device-class:
+    status: todo
+    comment: Entities and entity translations are stage 2.
+  entity-disabled-by-default:
+    status: todo
+    comment: Entities and entity translations are stage 2.
+  entity-translations:
+    status: todo
+    comment: Entities and entity translations are stage 2.
+  exception-translations:
+    status: todo
+    comment: Setup errors are translated; runtime errors do not exist yet.
+  icon-translations:
+    status: todo
+    comment: Entities and entity translations are stage 2.
+  reconfiguration-flow:
+    status: done
+    comment: The device subentry flow has a reconfigure step for the fixed host.
+  repair-issues:
+    status: todo
+    comment: Repairs are stage 2.
+  stale-devices:
+    status: done
+    comment: The subentry listener removes devices of removed subentries.
+  # Platinum
+  async-dependency: done
+  inject-websession: done
+  strict-typing: done
