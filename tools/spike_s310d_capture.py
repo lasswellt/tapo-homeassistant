@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Provenance: original, from docs/RESEARCH.md §1.2, §1.5, §2 and §11.6
-"""Read-only watch of one S310D dimmer on our own KLAP stack.
+"""Watch of one S310D dimmer on our own KLAP stack, read-only unless ``--set`` is given.
 
 Run from the repo root (workspace install, no inline dependencies)::
 
@@ -10,6 +10,17 @@ The tool probes the host over TDP first and refuses to ask for a password unless
 the reply is from the account's own S310D speaking KLAP v2. It then sends only
 ``component_nego`` (once) and ``get_device_info`` (every ``--interval`` seconds),
 and prints or appends only the keys that changed, redacted.
+
+``--set KEY=JSON`` (at most once; the value is JSON, e.g. ``device_on=true`` or
+``brightness=50``) adds one guarded write to test whether the switch accepts LAN
+control. KEY must be a top-level key of the first ``get_device_info`` snapshot,
+otherwise the tool refuses and exits non-zero. After a few settle ticks it prints
+the exact request (``set_device_info`` with ``{KEY: value}``) to stderr and asks you
+to type the model base (``S310D``); any other input sends nothing and the run stays
+read-only. Otherwise exactly one ``set_device_info`` is sent, no retry. Its redacted
+response, or the device error code if the device rejects it, is recorded as a
+``write`` record and the watch continues so later diffs show the effect. Without
+``--set`` no ``set_`` method is ever sent.
 """
 
 from __future__ import annotations
@@ -29,7 +40,7 @@ from typing import Any, Final, Protocol
 import aiohttp
 from tapolink_proto.discovery import TdpInfo, async_probe, build_query
 from tapolink_proto.profile import AuthMaterial, profile_from_tdp
-from tapolink_proto.protocol import SmartProtocol
+from tapolink_proto.protocol import SmartError, SmartProtocol
 from tapolink_proto.transport import DeviceError, KlapTransport
 
 MIN_INTERVAL: Final = 1.0
@@ -37,6 +48,8 @@ EXIT_DEVICE_ERROR: Final = 1
 EXIT_REFUSED: Final = 2
 REDACTED: Final = "<redacted>"
 LIGHT_PROBE_TIMEOUT: Final = 0.8
+SETTLE_TICKS: Final = 3
+SET_METHOD: Final = "set_device_info"
 _MODEL: Final = "S310D"
 _REDACT_KEYS: Final = frozenset(
     {
@@ -74,6 +87,12 @@ Probe = Callable[[str], Awaitable[bool]]
 Sleep = Callable[[float], Awaitable[None]]
 Sink = Callable[[Record], None]
 Connect = Callable[[str, int, bytes], AbstractAsyncContextManager[Smart]]
+Confirm = Callable[[str], str]
+WriteSpec = tuple[str, object]
+
+
+class WriteRefusedError(Exception):
+    """The requested --set key is not in the first snapshot; nothing was written."""
 
 
 def redact(value: object, key: str | None = None) -> object:
@@ -129,6 +148,39 @@ def refusal_reason(info: TdpInfo | None, username: str) -> str | None:
     return None
 
 
+async def _guarded_write(
+    protocol: Smart, write: WriteSpec, confirm: Confirm, elapsed: float, sink: Sink
+) -> None:
+    """Send the one confirmed set_device_info; a device error is recorded."""
+    key, value = write
+    params = {key: value}
+    print(
+        f"about to send {SET_METHOD} with params {json.dumps(params)}", file=sys.stderr
+    )
+    answer = confirm(
+        f"type the model base ({_MODEL}) to send it, anything else skips: "
+    )
+    if answer.strip().upper() != _MODEL:
+        sink({"t": elapsed, "kind": "write_declined"})
+        return
+    request = {"method": SET_METHOD, "params": redact(params)}
+    try:
+        response = await protocol.query(SET_METHOD, params)
+    except SmartError as err:
+        sink(
+            {"t": elapsed, "kind": "write", "request": request, "error_code": err.code}
+        )
+        return
+    sink(
+        {
+            "t": elapsed,
+            "kind": "write",
+            "request": request,
+            "response": redact(response),
+        }
+    )
+
+
 async def watch(
     protocol: Smart,
     probe: Probe,
@@ -139,8 +191,16 @@ async def watch(
     interval: float,
     duration: float,
     light_hosts: Sequence[str] = (),
+    write: WriteSpec | None = None,
+    confirm: Confirm = input,
+    settle_ticks: int = SETTLE_TICKS,
 ) -> None:
-    """Poll `get_device_info` and emit only changes. Sends nothing else but one nego."""
+    """Poll `get_device_info` and emit only changes.
+
+    Sends nothing else but one nego, plus at most one confirmed `write` after
+    `settle_ticks` ticks. Raises WriteRefusedError if the key is not in the first
+    snapshot.
+    """
     start = clock()
     sink(
         {
@@ -151,11 +211,14 @@ async def watch(
     )
     prev: dict[str, object] | None = None
     lights: dict[str, bool] = {}
+    ticks = 0
     while True:
         elapsed = round(clock() - start, 3)
         info = await protocol.query("get_device_info")
         if prev is None:
             sink({"t": elapsed, "kind": "snapshot", "data": redact(info)})
+            if write is not None and write[0] not in info:
+                raise WriteRefusedError(write[0])
         else:
             changes = diff_snapshots(prev, info)
             if changes:
@@ -182,6 +245,9 @@ async def watch(
                             "reachable": reachable,
                         }
                     )
+        ticks += 1
+        if write is not None and ticks == settle_ticks:
+            await _guarded_write(protocol, write, confirm, elapsed, sink)
         if clock() - start + interval > duration:
             return
         await sleep(interval)
@@ -197,8 +263,33 @@ def _interval(text: str) -> float:
     return value
 
 
+def _set_arg(text: str) -> WriteSpec:
+    key, sep, raw = text.partition("=")
+    if not sep or not key:
+        raise argparse.ArgumentTypeError("expected KEY=JSON")
+    try:
+        return key, json.loads(raw)
+    except ValueError as err:
+        raise argparse.ArgumentTypeError("value is not valid JSON") from err
+
+
+class _SetOnce(argparse.Action):
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: str | Sequence[Any] | None,
+        option_string: str | None = None,
+    ) -> None:
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error("--set may be given only once")
+        setattr(namespace, self.dest, values)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Read-only S310D watch (KLAP v2).")
+    parser = argparse.ArgumentParser(
+        description="S310D watch (KLAP v2), read-only unless --set is given."
+    )
     parser.add_argument("--host", required=True, help="LAN IP of the S310D")
     parser.add_argument(
         "-u", "--username", required=True, help="TP-Link account email, as typed"
@@ -214,6 +305,14 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="IP",
         help="TDP-probe this host every tick (repeatable)",
     )
+    parser.add_argument(
+        "--set",
+        action=_SetOnce,
+        type=_set_arg,
+        default=None,
+        metavar="KEY=JSON",
+        help="one guarded set_device_info of a top-level key, once per run",
+    )
     parser.add_argument("--out", help="append JSONL records to this path")
     return parser
 
@@ -228,6 +327,7 @@ async def run(
     clock: Callable[[], float],
     sleep: Sleep,
     sink: Sink,
+    confirm: Confirm = input,
 ) -> int:
     """Identity gate, prompt, connect, watch. Returns the process exit code."""
     info = await probe_tdp(args.host)
@@ -250,7 +350,12 @@ async def run(
                 interval=args.interval,
                 duration=args.duration,
                 light_hosts=args.probe_light,
+                write=args.set,
+                confirm=confirm,
             )
+    except WriteRefusedError as err:
+        print(f"refusing: {err} is not a key of get_device_info", file=sys.stderr)
+        return EXIT_REFUSED
     except DeviceError as err:
         print(f"device error: {type(err).__name__}", file=sys.stderr)
         return EXIT_DEVICE_ERROR

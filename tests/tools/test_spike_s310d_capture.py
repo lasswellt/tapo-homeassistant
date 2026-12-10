@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from tapolink_proto.discovery import TdpInfo
+from tapolink_proto.protocol import SmartError
 from tapolink_proto.transport import DeviceAuthError
 
 _PATH = Path(__file__).resolve().parents[2] / "tools" / "spike_s310d_capture.py"
@@ -296,3 +297,120 @@ async def test_run_device_error_exit_code_and_cleanup(
     err = capsys.readouterr().err
     assert "DeviceAuthError" in err
     assert "secret-hash-value" not in err
+
+
+class WriteProtocol(FakeProtocol):
+    def __init__(self, error: int | None = None) -> None:
+        super().__init__(
+            [{"device_on": False, "brightness": 10, "mac": "aa:bb:cc:dd:ee:ff"}]
+        )
+        self.error = error
+        self.sent: list[tuple[str, Mapping[str, object] | None]] = []
+
+    async def query(
+        self, method: str, params: Mapping[str, object] | None = None
+    ) -> dict[str, object]:
+        self.sent.append((method, params))
+        if method.startswith("set_"):
+            if self.error is not None:
+                raise SmartError(self.error, method)
+            self.infos = [{**self.infos[0], **(params or {})}]
+            return {"mac": "11:22:33:44:55:66"}
+        return await super().query(method, params)
+
+
+async def _run_write(
+    proto: WriteProtocol, set_arg: tuple[str, object] | None, answer: str = "s310d"
+) -> tuple[int, list[dict[str, Any]]]:
+    records: list[dict[str, Any]] = []
+
+    async def probe_tdp(host: str) -> TdpInfo | None:
+        return _info()
+
+    @asynccontextmanager
+    async def connect(host: str, port: int, auth_hash: bytes) -> AsyncIterator[Any]:
+        yield proto
+
+    clock = Clock()
+    code = await tool.run(
+        _args(duration=8.0, set=set_arg),
+        probe_tdp=probe_tdp,
+        probe=_no_probe,
+        prompt=lambda: "pw",
+        connect=connect,
+        clock=clock,
+        sleep=clock.sleep,
+        sink=records.append,
+        confirm=lambda _text: answer,
+    )
+    return code, records
+
+
+def _sets(proto: WriteProtocol) -> list[tuple[str, Mapping[str, object] | None]]:
+    return [s for s in proto.sent if s[0].startswith("set_")]
+
+
+async def test_set_unknown_key_refused_before_write() -> None:
+    proto = WriteProtocol()
+    code, _ = await _run_write(proto, ("nope", 1))
+    assert code == 2
+    assert _sets(proto) == []
+    assert [m for m, _ in proto.sent] == ["component_nego", "get_device_info"]
+
+
+async def test_set_wrong_confirmation_sends_nothing() -> None:
+    proto = WriteProtocol()
+    code, records = await _run_write(proto, ("device_on", True), answer="yes")
+    assert code == 0
+    assert _sets(proto) == []
+    assert "write_declined" in [r["kind"] for r in records]
+
+
+async def test_set_accepted_sent_once_with_exact_params() -> None:
+    proto = WriteProtocol()
+    code, records = await _run_write(proto, ("brightness", 50))
+    assert code == 0
+    assert _sets(proto) == [("set_device_info", {"brightness": 50})]
+    kinds = [r["kind"] for r in records]
+    assert kinds.index("snapshot") < kinds.index("write") < kinds.index("change")
+    write = next(r for r in records if r["kind"] == "write")
+    assert write["request"] == {
+        "method": "set_device_info",
+        "params": {"brightness": 50},
+    }
+    assert "11:22:33:44:55:66" not in json.dumps(records)
+
+
+async def test_set_device_error_recorded_and_watch_continues() -> None:
+    proto = WriteProtocol(error=-1008)
+    code, records = await _run_write(proto, ("device_on", True))
+    assert code == 0
+    assert len(_sets(proto)) == 1
+    write = next(r for r in records if r["kind"] == "write")
+    assert write["error_code"] == -1008
+    assert [m for m, _ in proto.sent].count("get_device_info") > 3
+
+
+async def test_without_set_no_set_method_is_sent() -> None:
+    proto = WriteProtocol()
+    code, _ = await _run_write(proto, None)
+    assert code == 0
+    assert _sets(proto) == []
+
+
+def test_set_twice_rejected() -> None:
+    with pytest.raises(SystemExit):
+        tool.build_parser().parse_args(
+            ["--host", "h", "-u", "e", "--set", "a=1", "--set", "b=2"]
+        )
+
+
+@pytest.mark.parametrize("bad", ["device_on", "=1", "a={nope"])
+def test_set_malformed_rejected(bad: str) -> None:
+    with pytest.raises(SystemExit):
+        tool.build_parser().parse_args(["--host", "h", "-u", "e", "--set", bad])
+
+
+def test_set_parses_json_value() -> None:
+    ns = tool.build_parser().parse_args(["--host", "h", "-u", "e", "--set", "x=true"])
+    assert ns.set == ("x", True)
