@@ -11,9 +11,14 @@ from typing import Any
 
 import probatio as vol
 from homeassistant.components import network
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigFlow,
+    ConfigFlowResult,
+    ConfigSubentryData,
+)
 from homeassistant.const import CONF_PASSWORD
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.selector import (
     SelectOptionDict,
     SelectSelector,
@@ -39,9 +44,23 @@ from tapolink_proto.transport import (
     ProtocolError,
 )
 
-from .const import CONF_SUBNETS, CONF_USERNAME, DOMAIN, LOGGER
+from .const import (
+    CONF_AUTH_MATERIAL,
+    CONF_HOST,
+    CONF_HOST_OVERRIDE,
+    CONF_IGNORED_MACS,
+    CONF_LOCAL_USERNAME,
+    CONF_MODEL,
+    CONF_PROFILE,
+    CONF_SUBNETS,
+    CONF_USERNAME,
+    DOMAIN,
+    LOGGER,
+    SUBENTRY_TYPE_DEVICE,
+)
 
 CONF_DEVICES = "devices"
+TPLINK_DOMAIN = "tplink"
 MAX_PASSWORD_REJECTIONS = 2
 
 
@@ -201,15 +220,46 @@ class TapolinkConfigFlow(ConfigFlow, domain=DOMAIN):
         """Abort: owned devices were found but none can check the password."""
         return self.async_abort(reason=self._abort or "no_supported_devices")
 
-    def _pick_form(self, selected: list[str]) -> ConfigFlowResult:
-        options = [
-            SelectOptionDict(value=f.info.mac, label=f.label) for f in self._found
-        ]
+    def _tplink_macs(self) -> set[str]:
+        """Return the MACs that core `tplink` entries already use as unique ID."""
+        return {
+            format_mac(entry.unique_id)
+            for entry in self.hass.config_entries.async_entries(TPLINK_DOMAIN)
+            if entry.unique_id
+        }
+
+    async def async_step_pick_devices(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose devices, then create the account entry with device subentries.
+
+        Supported devices become device subentries when ticked; supported devices
+        that are not ticked are stored in `ignored_macs` so they are not re-added.
+        """
+        supported = {f.info.mac: f for f in self._found if f.profile is not None}
+        # A finished progress step hands its own earlier input on here.
+        if user_input is not None and CONF_DEVICES in user_input:
+            ticked = {str(m) for m in user_input[CONF_DEVICES]} & supported.keys()
+            return self._create_account(supported, ticked)
+
+        in_tplink = self._tplink_macs()
+        options: list[SelectOptionDict] = []
+        default: list[str] = []
+        for found in self._found:
+            mac = found.info.mac
+            if found.profile is None:
+                suffix = " - not supported yet"
+            elif mac in in_tplink:
+                suffix = " - already in TP-Link Smart Home"
+            else:
+                suffix = ""
+                default.append(mac)
+            options.append(SelectOptionDict(value=mac, label=found.label + suffix))
         return self.async_show_form(
             step_id="pick_devices",
             data_schema=vol.Schema(
                 {
-                    vol.Required(CONF_DEVICES, default=selected): SelectSelector(
+                    vol.Required(CONF_DEVICES, default=default): SelectSelector(
                         SelectSelectorConfig(
                             options=options,
                             multiple=True,
@@ -220,12 +270,37 @@ class TapolinkConfigFlow(ConfigFlow, domain=DOMAIN):
             ),
         )
 
-    async def async_step_pick_devices(
-        self, user_input: dict[str, Any] | None = None
+    def _create_account(
+        self, supported: dict[str, _Found], ticked: set[str]
     ) -> ConfigFlowResult:
-        """Show the owned devices, KLAP-ready ones ticked."""
-        if user_input is not None and CONF_DEVICES in user_input:
-            return self._pick_form(list(user_input[CONF_DEVICES]))
-        return self._pick_form(
-            [f.info.mac for f in self._found if f.profile is not None]
+        assert self._auth is not None  # noqa: S101 - set by the password check
+        subentries: list[ConfigSubentryData] = []
+        for mac, found in supported.items():
+            if mac not in ticked:
+                continue
+            assert found.profile is not None  # noqa: S101
+            model = found.info.device_model or "Tapo device"
+            subentries.append(
+                ConfigSubentryData(
+                    data={
+                        CONF_MODEL: model,
+                        CONF_HOST: found.info.ip,
+                        CONF_HOST_OVERRIDE: None,
+                        CONF_PROFILE: found.profile.to_dict(),
+                    },
+                    subentry_type=SUBENTRY_TYPE_DEVICE,
+                    title=model,
+                    unique_id=mac,
+                )
+            )
+        return self.async_create_entry(
+            title=self._email,
+            data={
+                CONF_USERNAME: self._email.lower(),
+                CONF_LOCAL_USERNAME: self._email,
+                CONF_AUTH_MATERIAL: self._auth.to_dict(),
+                CONF_SUBNETS: list(self._networks),
+                CONF_IGNORED_MACS: sorted(set(supported) - ticked),
+            },
+            subentries=subentries,
         )

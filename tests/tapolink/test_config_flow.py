@@ -11,8 +11,10 @@ from unittest.mock import patch
 
 import probatio as vol
 import pytest
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import device_registry as dr
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from tapolink_proto.discovery import TdpInfo
 from tapolink_proto.transport import DeviceAuthError, DeviceUnreachable, ProtocolError
@@ -133,19 +135,11 @@ async def test_happy_path_shows_pick_devices(hass: HomeAssistant) -> None:
     labels = {o["value"]: o["label"] for o in schema[key].config["options"]}
     assert labels == {
         "aa:bb:cc:dd:ee:05": "S310D at 10.0.0.5",
-        "aa:bb:cc:dd:ee:06": "S310D at 10.0.0.6",
+        "aa:bb:cc:dd:ee:06": "S310D at 10.0.0.6 - not supported yet",
         "aa:bb:cc:dd:ee:07": "Tapo device at 10.0.0.7",
     }
     assert key.default() == ["aa:bb:cc:dd:ee:05", "aa:bb:cc:dd:ee:07"]
     _assert_no_password(hass, result)
-
-    again = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {"devices": ["aa:bb:cc:dd:ee:07"]}
-    )
-    assert again["step_id"] == "pick_devices"
-    key = next(k for k in again["data_schema"].schema if k == "devices")
-    assert key.default() == ["aa:bb:cc:dd:ee:07"]
-    _assert_no_password(hass, again)
 
 
 async def test_prefill_without_adapters(hass: HomeAssistant) -> None:
@@ -307,3 +301,109 @@ async def test_progress_while_sweep_runs(hass: HomeAssistant) -> None:
         result = await hass.config_entries.flow.async_configure(result["flow_id"])
 
     assert result["errors"] == {"base": "no_devices_found"}
+
+
+async def _submit(hass: HomeAssistant, result: Any, macs: list[str]) -> Any:
+    return await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"devices": macs}
+    )
+
+
+def _all_strings(value: Any) -> str:
+    return repr(value)
+
+
+async def test_create_entry_with_subentries(hass: HomeAssistant) -> None:
+    """Ticked devices become subentries; unticked supported MACs are ignored."""
+    infos = [_tdp(5), _tdp(6), _tdp(7, model=None), _tdp(8, scheme="TPAP", lv=1)]
+    _, result = await _run(hass, infos)
+    with patch("homeassistant.components.network.async_get_adapters", return_value=[]):
+        result = await _submit(
+            hass,
+            result,
+            ["aa:bb:cc:dd:ee:05", "aa:bb:cc:dd:ee:07", "aa:bb:cc:dd:ee:08"],
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    assert result["title"] == EMAIL
+    entry = result["result"]
+    assert entry.unique_id == EMAIL.lower()
+    assert set(entry.data) == {
+        "username",
+        "local_username",
+        "auth_material",
+        "subnets",
+        "ignored_macs",
+    }
+    assert entry.data["username"] == EMAIL.lower()
+    assert entry.data["local_username"] == EMAIL
+    assert entry.data["subnets"] == ["10.0.0.0/24"]
+    assert entry.data["ignored_macs"] == ["aa:bb:cc:dd:ee:06"]
+    subs = {s.unique_id: s for s in entry.subentries.values()}
+    assert set(subs) == {"aa:bb:cc:dd:ee:05", "aa:bb:cc:dd:ee:07"}
+    sub = subs["aa:bb:cc:dd:ee:05"]
+    assert sub.subentry_type == "device"
+    assert sub.title == "S310D"
+    assert sub.data["model"] == "S310D"
+    assert sub.data["host"] == "10.0.0.5"
+    assert sub.data["host_override"] is None
+    assert sub.data["profile"]["scheme"] == "klap"
+    assert subs["aa:bb:cc:dd:ee:07"].data["model"] == "Tapo device"
+    assert PASSWORD not in _all_strings(entry.data)
+    assert PASSWORD not in _all_strings([s.data for s in subs.values()])
+
+    assert entry.state == ConfigEntryState.LOADED
+    devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    assert {
+        next(i[1] for i in d.identifiers if i[0] == DOMAIN) for d in devices
+    } == set(subs)
+    assert {d.config_subentry_id for d in devices} == set(entry.subentries)
+
+
+async def test_zero_devices_still_creates_entry(hass: HomeAssistant) -> None:
+    """Nothing ticked: entry without subentries, all supported MACs ignored."""
+    _, result = await _run(hass, [_tdp(5), _tdp(6)])
+    result = await _submit(hass, result, [])
+    await hass.async_block_till_done()
+
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    entry = result["result"]
+    assert not entry.subentries
+    assert entry.data["ignored_macs"] == ["aa:bb:cc:dd:ee:05", "aa:bb:cc:dd:ee:06"]
+    assert "auth_material" in entry.data
+    assert entry.state == ConfigEntryState.LOADED
+
+
+async def test_core_tplink_overlap_unticked(hass: HomeAssistant) -> None:
+    """A MAC owned by a core tplink entry is labelled and unticked."""
+    MockConfigEntry(domain="tplink", unique_id="aa:bb:cc:dd:ee:06").add_to_hass(hass)
+    MockConfigEntry(domain="tplink", unique_id=None).add_to_hass(hass)
+    _, result = await _run(hass, [_tdp(5), _tdp(6)])
+
+    schema = result["data_schema"].schema
+    key = next(k for k in schema if k == "devices")
+    labels = {o["value"]: o["label"] for o in schema[key].config["options"]}
+    assert labels["aa:bb:cc:dd:ee:06"] == (
+        "S310D at 10.0.0.6 - already in TP-Link Smart Home"
+    )
+    assert labels["aa:bb:cc:dd:ee:05"] == "S310D at 10.0.0.5"
+    assert key.default() == ["aa:bb:cc:dd:ee:05"]
+
+    # The user may still tick it.
+    result = await _submit(hass, result, ["aa:bb:cc:dd:ee:05", "aa:bb:cc:dd:ee:06"])
+    assert {s.unique_id for s in result["result"].subentries.values()} == {
+        "aa:bb:cc:dd:ee:05",
+        "aa:bb:cc:dd:ee:06",
+    }
+    assert result["result"].data["ignored_macs"] == []
+
+
+async def test_unsupported_submitted_is_ignored(hass: HomeAssistant) -> None:
+    """An unsupported MAC in a submission is never stored anywhere."""
+    _, result = await _run(hass, [_tdp(5), _tdp(8, scheme="TPAP", lv=1)])
+    result = await _submit(hass, result, ["aa:bb:cc:dd:ee:05", "aa:bb:cc:dd:ee:08"])
+
+    entry = result["result"]
+    assert {s.unique_id for s in entry.subentries.values()} == {"aa:bb:cc:dd:ee:05"}
+    assert entry.data["ignored_macs"] == []

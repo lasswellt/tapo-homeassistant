@@ -18,12 +18,12 @@
       },
       "pick_devices": {
         "title": "Choose devices",
-        "description": "These devices belong to your account. Devices that are ticked will be added.",
+        "description": "These devices belong to your account. Devices that are ticked will be added. Devices not supported yet cannot be added, and devices already in TP-Link Smart Home are not ticked.",
         "data": {
           "devices": "Devices"
         },
         "data_description": {
-          "devices": "The devices to add. Devices that are not ticked are left out."
+          "devices": "The devices to add. Devices that are not ticked are left out and are not added later."
         }
       }
     },
