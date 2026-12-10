@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from .errors import DeviceAuthError, DeviceError, DeviceUnreachable, ProtocolError
+from .klap import KlapTransport
 from .klap_session import (
     KlapSession,
     KlapSessionError,
@@ -14,6 +16,11 @@ from .klap_session import (
 )
 
 __all__ = [
+    "DeviceAuthError",
+    "DeviceError",
+    "DeviceUnreachable",
+    "KlapTransport",
+    "ProtocolError",
     "KlapSession",
     "KlapSessionError",
     "auth_hash_v1",
