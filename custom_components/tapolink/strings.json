@@ -42,6 +42,48 @@
       "no_supported_devices": "Your devices were found, but none of them can be used yet. They use a newer or older sign-in method that this integration does not support."
     }
   },
+  "config_subentries": {
+    "device": {
+      "initiate_flow": {
+        "user": "Add device",
+        "reconfigure": "Set fixed address"
+      },
+      "entry_type": "Device",
+      "step": {
+        "user": {
+          "title": "Add a device",
+          "description": "These devices belong to your account and are not added yet. Home Assistant signs in to the device you choose to check the saved password.",
+          "data": {
+            "device": "Device"
+          },
+          "data_description": {
+            "device": "The device to add."
+          }
+        },
+        "reconfigure": {
+          "title": "Fixed address",
+          "description": "Set an address that is always used for this device instead of the address found on the network. Leave empty to use the found address.",
+          "data": {
+            "host_override": "Fixed address"
+          },
+          "data_description": {
+            "host_override": "A private IPv4 address such as 192.168.1.50. Empty means use the address found on the network."
+          }
+        }
+      },
+      "error": {
+        "device_auth_failed": "The device rejected the saved sign-in. Check that the account password has not changed, then try again.",
+        "cannot_connect": "The device could not be reached. Check that it is powered and on the network, then try again.",
+        "invalid_host": "Enter a private IPv4 address such as 192.168.1.50, or leave the field empty."
+      },
+      "abort": {
+        "no_devices_to_add": "No devices of this account are waiting to be added on the saved networks.",
+        "already_configured": "This device is already added.",
+        "entry_not_loaded": "The account is not loaded. Wait until it has started and try again.",
+        "reconfigure_successful": "The fixed address was saved."
+      }
+    }
+  },
   "exceptions": {
     "invalid_auth_material": {
       "message": "The saved sign-in data is damaged. Remove the account and add it again."

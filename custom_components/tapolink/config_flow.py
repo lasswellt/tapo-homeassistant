@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -12,11 +13,16 @@ from typing import Any
 import probatio as vol
 from homeassistant.components import network
 from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
     ConfigSubentryData,
+    ConfigSubentryFlow,
+    SubentryFlowResult,
 )
 from homeassistant.const import CONF_PASSWORD
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.selector import (
@@ -60,6 +66,7 @@ from .const import (
 )
 
 CONF_DEVICES = "devices"
+CONF_DEVICE = "device"
 TPLINK_DOMAIN = "tplink"
 MAX_PASSWORD_REJECTIONS = 2
 
@@ -76,10 +83,51 @@ class _Found:
         return f"{self.info.device_model or 'Tapo device'} at {self.info.ip}"
 
 
+async def _sweep_owned(
+    hass: HomeAssistant, networks: list[str], email: str
+) -> list[_Found]:
+    """Sweep `networks` and return the devices owned by `email`."""
+    query = await hass.async_add_executor_job(build_query)
+    infos = await async_sweep(networks, query=query)
+    return [_Found(i, profile_from_tdp(i)) for i in infos if i.ip and i.owned_by(email)]
+
+
+def _device_subentry_data(found: _Found) -> dict[str, Any]:
+    """Return the data of a device subentry for a KLAP-ready device."""
+    assert found.profile is not None  # noqa: S101
+    return {
+        CONF_MODEL: found.info.device_model or "Tapo device",
+        CONF_HOST: found.info.ip,
+        CONF_HOST_OVERRIDE: None,
+        CONF_PROFILE: found.profile.to_dict(),
+    }
+
+
+def _valid_host(value: str) -> bool:
+    try:
+        addr = ipaddress.IPv4Address(value)
+    except ValueError:
+        return False
+    return (
+        addr.is_private
+        and not addr.is_loopback
+        and not addr.is_link_local
+        and not addr.is_unspecified
+    )
+
+
 class TapolinkConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle the tapolink account flow."""
 
     VERSION = 1
+
+    @classmethod
+    @callback
+    def async_get_supported_subentry_types(
+        cls, config_entry: ConfigEntry
+    ) -> dict[str, type[ConfigSubentryFlow]]:
+        """Return the subentry flows of this integration."""
+        return {SUBENTRY_TYPE_DEVICE: DeviceSubentryFlow}
 
     def __init__(self) -> None:
         """Initialise per-flow state; the password is dropped after the check."""
@@ -157,10 +205,7 @@ class TapolinkConfigFlow(ConfigFlow, domain=DOMAIN):
     async def _sweep_and_check(self) -> None:
         """Sweep, keep owned devices, check the password on KLAP-ready ones."""
         try:
-            query = await self.hass.async_add_executor_job(build_query)
-            infos = await async_sweep(self._networks, query=query)
-            owned = [i for i in infos if i.ip and i.owned_by(self._email)]
-            self._found = [_Found(i, profile_from_tdp(i)) for i in owned]
+            self._found = await _sweep_owned(self.hass, self._networks, self._email)
             if not self._found:
                 self._error = "no_devices_found"
                 return
@@ -278,18 +323,12 @@ class TapolinkConfigFlow(ConfigFlow, domain=DOMAIN):
         for mac, found in supported.items():
             if mac not in ticked:
                 continue
-            assert found.profile is not None  # noqa: S101
-            model = found.info.device_model or "Tapo device"
+            data = _device_subentry_data(found)
             subentries.append(
                 ConfigSubentryData(
-                    data={
-                        CONF_MODEL: model,
-                        CONF_HOST: found.info.ip,
-                        CONF_HOST_OVERRIDE: None,
-                        CONF_PROFILE: found.profile.to_dict(),
-                    },
+                    data=data,
                     subentry_type=SUBENTRY_TYPE_DEVICE,
-                    title=model,
+                    title=data[CONF_MODEL],
                     unique_id=mac,
                 )
             )
@@ -303,4 +342,114 @@ class TapolinkConfigFlow(ConfigFlow, domain=DOMAIN):
                 CONF_IGNORED_MACS: sorted(set(supported) - ticked),
             },
             subentries=subentries,
+        )
+
+
+class DeviceSubentryFlow(ConfigSubentryFlow):
+    """Add a device that is not a subentry yet, or set a fixed host for one."""
+
+    def __init__(self) -> None:
+        """Initialise per-flow state."""
+        self._candidates: dict[str, _Found] = {}
+
+    def _device_form(self, errors: dict[str, str]) -> SubentryFlowResult:
+        options = [
+            SelectOptionDict(value=mac, label=found.label)
+            for mac, found in self._candidates.items()
+        ]
+        return self.async_show_form(
+            step_id="user",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_DEVICE): SelectSelector(
+                        SelectSelectorConfig(
+                            options=options, mode=SelectSelectorMode.LIST
+                        )
+                    )
+                }
+            ),
+            errors=errors,
+        )
+
+    async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Sweep again and let the user pick one owned device to add."""
+        entry = self._get_entry()
+        if entry.state is not ConfigEntryState.LOADED:
+            return self.async_abort(reason="entry_not_loaded")
+        known = {sub.unique_id for sub in entry.subentries.values()}
+        if user_input is None:
+            found = await _sweep_owned(
+                self.hass, list(entry.data[CONF_SUBNETS]), entry.data[CONF_USERNAME]
+            )
+            self._candidates = {
+                f.info.mac: f
+                for f in found
+                if f.profile is not None and f.info.mac not in known
+            }
+            if not self._candidates:
+                return self.async_abort(reason="no_devices_to_add")
+            return self._device_form({})
+
+        mac = str(user_input[CONF_DEVICE])
+        if mac in known:
+            return self.async_abort(reason="already_configured")
+        found_device = self._candidates[mac]
+        assert found_device.profile is not None and found_device.info.ip is not None  # noqa: S101
+        auth = entry.runtime_data.auth_material
+        transport = KlapTransport(
+            found_device.info.ip,
+            found_device.profile.port,
+            auth.klap_v2,
+            entry.runtime_data.session,
+        )
+        try:
+            await transport.handshake()
+        except DeviceAuthError:
+            return self._device_form({"base": "device_auth_failed"})
+        except (DeviceUnreachable, ProtocolError):
+            return self._device_form({"base": "cannot_connect"})
+
+        data = _device_subentry_data(found_device)
+        self.hass.config_entries.async_update_entry(
+            entry,
+            data={
+                **entry.data,
+                CONF_IGNORED_MACS: [
+                    m for m in entry.data[CONF_IGNORED_MACS] if m != mac
+                ],
+            },
+        )
+        return self.async_create_entry(title=data[CONF_MODEL], data=data, unique_id=mac)
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Set or clear a fixed host that is used instead of the swept address."""
+        entry = self._get_entry()
+        subentry = self._get_reconfigure_subentry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            value = str(user_input.get(CONF_HOST_OVERRIDE) or "").strip()
+            if not value or _valid_host(value):
+                return self.async_update_and_abort(
+                    entry,
+                    subentry,
+                    data_updates={CONF_HOST_OVERRIDE: value or None},
+                )
+            errors[CONF_HOST_OVERRIDE] = "invalid_host"
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(
+                        CONF_HOST_OVERRIDE,
+                        description={
+                            "suggested_value": subentry.data.get(CONF_HOST_OVERRIDE)
+                        },
+                    ): TextSelector(TextSelectorConfig())
+                }
+            ),
+            errors=errors,
         )
