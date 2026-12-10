@@ -295,6 +295,13 @@ a declared dependency and nothing from it is kept in this repo.
 It answers `docs/RESEARCH.md` §9 Q1–Q8. Run it before writing `tapolink_proto.cloud`.
 One run costs a handful of cloud calls; never loop it (`-20004`).
 
+```bash
+uv run python tools/spike_s310d_capture.py --host IP -u you@example.com   # prompts for pw
+```
+
+`tools/spike_s310d_capture.py` is a read-only watch of one S310D on our own KLAP stack: it
+refuses unless a TDP probe shows our own S310D on KLAP v2, then logs redacted `get_device_info` changes.
+
 Library tests use a device simulator (aiohttp server implementing the device side of
 KLAP/AES/TPAP) plus recorded `component_nego` / `get_device_info` fixtures captured
 from our own devices — not fixture files copied from GPL projects.
